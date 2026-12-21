@@ -26,7 +26,7 @@ check() { # check <description> <expected> <actual>
 }
 p() { jq -r "$1" "$work/payload.json" 2>/dev/null; }
 buttons() { p '[.attachments[0].blocks[-1].elements[] | "\(.text.text) \(.url)"] | join(", ")'; }
-line() { p '.attachments[0].blocks[0].text.text'; }
+line() { p .text; }
 jobs() { # jobs <job name> <step:conclusion>...  (plus a finished job on the same runner, which must be ignored)
     local name="$1"; shift
     local steps="" s started
@@ -63,7 +63,8 @@ notify "$push"
 check "success: exit 0" 0 "$status"
 check "success: release, env from file" "$R release started on *prd* $SRC $BY" "$(line)"
 check "success: green" "#1D9E75" "$(p '.attachments[0].color')"
-check "success: no top-level text" null "$(p .text)"
+check "success: no @here" false "$(p '.text | contains("<!here>")')"
+check "success: only the buttons in the attachment, no subject" actions "$(p '[.attachments[0].blocks[].type] | join(",")')"
 check "success: buttons" "View logs https://github.com/meetlara/chat-service/actions/runs/42/attempts/2, View commit https://github.com/meetlara/chat-service/commit/a1b2c3d4e5f6" "$(buttons)"
 check "success: plain fallback" "chat-service release started on prd from main (a1b2c3d) by nmigueles" "$(p '.attachments[0].fallback')"
 check "no channel override by default" null "$(p .channel)"

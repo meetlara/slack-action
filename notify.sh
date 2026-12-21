@@ -165,14 +165,11 @@ payload="$(jq -n \
                 + (if $status == "failure" then {style: "danger"} else {} end)]
             + (if $sha == "" then [] else [{type: "button", text: {type: "plain_text", text: "View commit"}, url: $commit_url}] end)
         )} as $buttons
-    | if $status == "failure" then
-        {text: $line, attachments: [{color: $color, fallback: ($line | plain), blocks: (
-            (if $subject != "" then [{type: "context", elements: [{type: "mrkdwn", text: ($subject | esc)}]}] else [] end)
-            + [$buttons])}]}
-      else
-        {attachments: [{color: $color, fallback: ($line | plain),
-            blocks: [{type: "section", text: {type: "mrkdwn", text: $line}}, $buttons]}]}
-      end)')"
+    # The line goes in "text", not in the attachment: Slack wraps attachments at about 600px.
+    | {text: $line, attachments: [{color: $color, fallback: ($line | plain), blocks: (
+        (if $status == "failure" and $subject != "" then
+            [{type: "context", elements: [{type: "mrkdwn", text: ($subject | esc)}]}] else [] end)
+        + [$buttons])}]})')"
 
 if ! response="$(curl -sS --fail-with-body --max-time 10 --retry 3 --retry-max-time 30 \
     -H 'Content-Type: application/json' --data-binary @- "$WEBHOOK" <<< "$payload" 2>&1)"; then
