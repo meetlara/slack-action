@@ -67,7 +67,7 @@ fetch_job() {
     jobs_url="${GITHUB_API_URL:-https://api.github.com}/repos/$repo_full/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=100"
     jobs="$(curl -fsS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$jobs_url" 2>/dev/null)" || return 1
     job="$(jq -c --arg runner "$RUNNER_NAME" \
-        'first(.jobs[] | select(.runner_name == $runner and .status == "in_progress")) // empty' <<< "$jobs" 2>/dev/null || true)"
+        '[.jobs[] | select(.runner_name == $runner and .status == "in_progress")] | if length == 1 then .[0] else empty end' <<< "$jobs" 2>/dev/null || true)"
     [[ -n "$job" ]] || return 1
     job_name="$(jq -r '.name' <<< "$job")"
     steps="$(jq -c '[.steps[]? | select(.conclusion != "skipped") | {name, conclusion}]' <<< "$job" 2>/dev/null || echo '[]')"
@@ -131,7 +131,7 @@ payload="$(jq -n \
     --arg subject "$subject" --arg color "$color" --arg environment "$environment" \
     --arg ref "$ref" --arg sha "$sha" --arg commit_url "$commit_url" --arg run_url "$run_url" \
     --arg failed_step "$failed_step" --arg duration "$duration" \
-    --arg actor "${GITHUB_ACTOR:-}" --arg server "$server" \
+    --arg actor "${GITHUB_TRIGGERING_ACTOR:-${GITHUB_ACTOR:-}}" --arg server "$server" \
     --arg channel "${INPUT_SLACK_CHANNEL:-}" --arg username "${INPUT_SLACK_USERNAME:-}" '
     def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
     def plain: gsub("<[^|>]*\\|(?<t>[^>]*)>"; "\(.t)") | gsub("[*_`]"; "") | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&amp;"; "&");

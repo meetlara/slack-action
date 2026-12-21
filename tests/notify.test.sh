@@ -100,6 +100,8 @@ check "cancelled" "$R release on *prd* cancelled $SRC, started by <https://githu
 check "cancelled: amber" "#EF9F27" "$(p '.attachments[0].color')"
 notify "$push" GITHUB_JOB=deploy_api
 check "parts from the job id without the API" true "$(line | grep -qF '*prd*: Service from' && echo true || echo false)"
+notify "$push" GITHUB_TRIGGERING_ACTOR=fkmurphy
+check "re-run: credits who re-ran it" true "$(line | grep -qF 'by <https://github.com/fkmurphy|fkmurphy>' && echo true || echo false)"
 notify "$push" INPUT_STATUS=bogus
 check "unknown status" "$R release on *prd* finished with status bogus $SRC $BY" "$(line)"
 notify "$push" INPUT_STATUS= JOB_STATUS=Failure
