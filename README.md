@@ -26,18 +26,18 @@ jobs:
 
 ## The message
 
-One line per job, with a color bar: green on success, amber when cancelled, red on failure.
+One line per job, with **View logs** and **View commit** buttons and a color bar: green on success, amber when cancelled,
+red on failure. **View logs** opens the exact run attempt.
 
 ```
-employee-service release started on stg: Service + Worker from main (3dfac54) by nmigueles in 1m 51s · logs
-chat-service database migrated on prd from main (a1b2c3d) by fkmurphy in 42s · logs
-employee-service release on stg cancelled: Lambdas from main (3dfac54), started by nmigueles · logs
+employee-service release started on stg: Service + Worker from main (3dfac54) by nmigueles in 1m 51s
+chat-service database migrated on prd from main (a1b2c3d) by fkmurphy in 42s
+employee-service release on stg cancelled: Lambdas from main (3dfac54), started by nmigueles
 ```
 
 "Release started" is deliberate: the deploy actions hand the new version to ECS and Lambda and do not wait for the rollout.
 
-Failures say which step failed, add the commit message (or PR title) and a **View logs** button, and mention `@here`
-unless the environment is `stg` or `preprod`:
+Failures say which step failed, add the commit message (or PR title), and mention `@here` unless the environment is `stg` or `preprod`:
 
 ```
 @here chat-service release on prd failed at Deploy Api & Worker to ECS: Service + Worker from main (a1b2c3d) by nmigueles
@@ -46,7 +46,7 @@ unless the environment is `stg` or `preprod`:
 - **What was deployed** (Service, Worker, Lambdas) comes from the job and step names (`api`/`service`, `worker`,
   `lambda`). Jobs or steps with `migrat` or `repair` read as a database migration or repair. Set `deployed` to override.
   Other workflows use their name: "*Build* succeeded".
-- **The ref** is the `ref` input of a manual run, else the PR branch, else the branch or tag of the run.
+- **The ref** is the `ref` input of a manual run (with the commit that was checked out), else the PR branch, else the branch or tag of the run.
 - **The environment** comes from the workflow file name (`prd-*`, `stg-*`, any name with `preprod`) or the `environment` input.
 
 The job name, steps and duration come from the GitHub API with the workflow token. If the workflow restricts

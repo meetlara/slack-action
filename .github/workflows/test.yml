@@ -90,5 +90,5 @@ jobs:
           [ "$(jq -r '.attachments[0].color' passing.json)" = "#1D9E75" ] || fail "default status should be success"
           jq -e '.text == null' passing.json > /dev/null || fail "no top-level text (and no @here) on success"
           line passing.json | grep -q 'on \*stg\*' || fail "environment input"
-          line passing.json | grep -qE ' in [0-9]+(s|m) ' || fail "duration from the API"
+          line passing.json | grep -qE ' in ([0-9]+m )?[0-9]+s$' || fail "duration from the API"
           echo "OK"

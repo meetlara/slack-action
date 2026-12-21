@@ -47,6 +47,14 @@ subject="$(jq -r '
     end | split("\n")[0] // ""' "$event_file" 2>/dev/null || true)"
 sha="$(jq -r '.pull_request.head.sha // empty' "$event_file" 2>/dev/null || true)"
 sha="${sha:-${GITHUB_SHA:-}}"
+
+# What was deployed: the "ref" input of a manual run, else the PR branch, else the workflow's ref.
+input_ref="$(jq -r '.inputs.ref // empty' "$event_file" 2>/dev/null || true)"
+ref="${input_ref:-${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}}"
+if [[ -n "$input_ref" && "$input_ref" != "${GITHUB_REF_NAME:-}" ]]; then
+    # GITHUB_SHA is the commit of the workflow's branch, not of the "ref" input: read it from the checkout.
+    sha="$(git -C "${GITHUB_WORKSPACE:-/nonexistent}" rev-parse HEAD 2>/dev/null || true)"
+fi
 commit_url="$repo_url/commit/$sha"
 
 # Job name and duration from the API, best effort: needs "actions: read" on the token.
@@ -105,10 +113,6 @@ else
     fi
 fi
 
-# What was deployed: the "ref" input of a manual run, else the PR branch, else the workflow's ref.
-ref="$(jq -r '.inputs.ref // empty' "$event_file" 2>/dev/null || true)"
-ref="${ref:-${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}}"
-
 case "$status" in
     success) color="#1D9E75" ;;
     failure) color="#E24B4A" ;;
@@ -134,7 +138,7 @@ payload="$(jq -n \
     ("*<\($repo_url)|\($repo_name | esc)>*") as $repo
     | (if $environment == "" then "" else " on *\($environment | esc)*" end) as $on
     | ([(if $ref == "" then empty else "from `\($ref | esc)`" end),
-        (if $sha == "" then empty else "(<\($commit_url)|`\($sha[0:7])`>)" end)] | join(" ")) as $src
+        (if $sha == "" then empty else "(`\($sha[0:7])`)" end)] | join(" ")) as $src
     | (if $actor == "" then "" else "<\($server)/\($actor)|\($actor | esc)>" end) as $who
     | (if $who == "" then "" else " by \($who)" end) as $by
     | (if $duration == "" then "" else " in \($duration)" end) as $in
@@ -147,28 +151,28 @@ payload="$(jq -n \
     | (if $status == "failure" then
           "\($mention)\($repo) \($w[1])\($on) failed\($at)\($what) \($src)\($by)"
        elif $status == "cancelled" then
-          "\($repo) \($w[2])\($on) cancelled\($what) \($src)\(if $who == "" then "" else ", started by \($who)" end) · <\($run_url)|logs>"
+          "\($repo) \($w[2])\($on) cancelled\($what) \($src)\(if $who == "" then "" else ", started by \($who)" end)"
        elif $status == "success" or $status == "started" then
-          "\($repo) \($w[0])\($on)\($what) \($src)\($by)\($in) · <\($run_url)|logs>"
+          "\($repo) \($w[0])\($on)\($what) \($src)\($by)\($in)"
        else
-          "\($repo) \($w[1])\($on) finished with status \($status | if . == "" then "unknown" else esc end)\($what) \($src)\($by) · <\($run_url)|logs>"
+          "\($repo) \($w[1])\($on) finished with status \($status | if . == "" then "unknown" else esc end)\($what) \($src)\($by)"
        end | gsub("  +"; " ") | gsub(" \\)"; ")")) as $line
     | ($subject | if length > 150 then .[0:149] + "…" else . end) as $subject
     | (if $channel != "" then {channel: $channel} else {} end)
     + (if $username != "" then {username: $username} else {} end)
-    + if $status == "failure" then
-        {text: $line, attachments: [{
-            color: $color,
-            fallback: ($line | plain),
-            blocks: (
-                (if $subject != "" then [{type: "context", elements: [{type: "mrkdwn", text: ($subject | esc)}]}] else [] end)
-                + [{type: "actions", elements: [
-                    {type: "button", style: "danger", text: {type: "plain_text", text: "View logs"}, url: $run_url}]}]
-            )}]}
+    + ({type: "actions", elements: (
+            [{type: "button", text: {type: "plain_text", text: "View logs"}, url: $run_url}
+                + (if $status == "failure" then {style: "danger"} else {} end)]
+            + (if $sha == "" then [] else [{type: "button", text: {type: "plain_text", text: "View commit"}, url: $commit_url}] end)
+        )} as $buttons
+    | if $status == "failure" then
+        {text: $line, attachments: [{color: $color, fallback: ($line | plain), blocks: (
+            (if $subject != "" then [{type: "context", elements: [{type: "mrkdwn", text: ($subject | esc)}]}] else [] end)
+            + [$buttons])}]}
       else
         {attachments: [{color: $color, fallback: ($line | plain),
-            blocks: [{type: "section", text: {type: "mrkdwn", text: $line}}]}]}
-      end')"
+            blocks: [{type: "section", text: {type: "mrkdwn", text: $line}}, $buttons]}]}
+      end)')"
 
 if ! response="$(curl -sS --fail-with-body --max-time 10 --retry 3 --retry-max-time 30 \
     -H 'Content-Type: application/json' --data-binary @- "$WEBHOOK" <<< "$payload" 2>&1)"; then
