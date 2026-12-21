@@ -24,11 +24,12 @@ run_url="$repo_url/actions/runs/${GITHUB_RUN_ID:-0}"
 [[ -n "${GITHUB_RUN_ATTEMPT:-}" ]] && run_url="$run_url/attempts/$GITHUB_RUN_ATTEMPT"
 
 # Environment: explicit input, otherwise the workflow file name (prd-*, stg-*, *preprod*).
+workflow_file="${GITHUB_WORKFLOW_REF:-}"
+workflow_file="${workflow_file%@*}"
+workflow_file="${workflow_file##*/}"
+
 environment="${INPUT_ENVIRONMENT:-}"
 if [[ -z "$environment" ]]; then
-    workflow_file="${GITHUB_WORKFLOW_REF:-}"
-    workflow_file="${workflow_file%@*}"
-    workflow_file="${workflow_file##*/}"
     case "$workflow_file" in
         *preprod*) environment=preprod ;;
         prd-* | prod-*) environment=prd ;;
@@ -51,6 +52,7 @@ commit_url="$repo_url/commit/$sha"
 # Job name and duration from the API, best effort: needs "actions: read" on the token.
 job_name="${GITHUB_JOB:-}"
 duration=""
+steps="[]"
 if [[ -n "${GH_TOKEN:-}" && -n "${GITHUB_RUN_ID:-}" && -n "${RUNNER_NAME:-}" ]]; then
     jobs_url="${GITHUB_API_URL:-https://api.github.com}/repos/$repo_full/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=100"
     if jobs="$(curl -fsS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$jobs_url" 2>/dev/null)"; then
@@ -58,6 +60,7 @@ if [[ -n "${GH_TOKEN:-}" && -n "${GITHUB_RUN_ID:-}" && -n "${RUNNER_NAME:-}" ]];
             'first(.jobs[] | select(.runner_name == $runner and .status == "in_progress")) // empty' <<< "$jobs" 2>/dev/null || true)"
         if [[ -n "$job" ]]; then
             job_name="$(jq -r '.name' <<< "$job")"
+            steps="$(jq -c '[.steps[]? | select(.conclusion != "skipped") | {name, conclusion}]' <<< "$job" 2>/dev/null || echo '[]')"
             duration="$(jq -r '
                 (now - (.started_at | sub("\\.[0-9]+"; "") | fromdateiso8601)) | floor
                 | if . >= 3600 then "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m"
@@ -67,61 +70,98 @@ if [[ -n "${GH_TOKEN:-}" && -n "${GITHUB_RUN_ID:-}" && -n "${RUNNER_NAME:-}" ]];
     fi
 fi
 
+# What the job does: a release (and which parts), a database migration or repair, or anything else.
+failed_step="$(jq -r 'first(.[] | select(.conclusion == "failure") | .name) // ""' <<< "$steps")"
+scan="$(jq -r --arg job "$job_name" \
+    '[$job] + [.[].name | select(test("deploy|lambda|migrat|repair"; "i")) | select(test("report"; "i") | not)] | join("\n")' \
+    <<< "$steps" | tr '[:upper:]' '[:lower:]')"
+parts="${INPUT_DEPLOYED:-}"
+kind=generic
+if [[ -n "$parts" ]]; then
+    kind=release
+elif [[ "$scan" == *repair* ]]; then
+    kind=repair
+elif [[ "$scan" == *migrat* ]]; then
+    kind=migration
+else
+    found=()
+    [[ "$scan" == *api* || "$scan" == *service* ]] && found+=("Service")
+    [[ "$scan" == *worker* ]] && found+=("Worker")
+    [[ "$scan" == *lambda* ]] && found+=("Lambdas")
+    if [[ ${#found[@]} -gt 0 ]]; then
+        parts="$(printf '%s + ' "${found[@]}")"
+        parts="${parts% + }"
+        kind=release
+    elif [[ "$workflow_file" == *deploy* ]]; then
+        kind=release
+    fi
+fi
+
+# What was deployed: the "ref" input of a manual run, else the PR branch, else the workflow's ref.
+ref="$(jq -r '.inputs.ref // empty' "$event_file" 2>/dev/null || true)"
+ref="${ref:-${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}}"
+
 case "$status" in
-    success) color="#1D9E75"; verb="succeeded"; button_style="primary" ;;
-    failure) color="#E24B4A"; verb="failed"; button_style="danger" ;;
-    cancelled) color="#EF9F27"; verb="was cancelled"; button_style="" ;;
-    started) color="#C8F1F3"; verb="started"; button_style="" ;;
-    *) color="#888780"; verb="finished with status ${status:-unknown}"; button_style="" ;;
+    success) color="#1D9E75" ;;
+    failure) color="#E24B4A" ;;
+    cancelled) color="#EF9F27" ;;
+    *) color="#888780" ;;
 esac
 
-# @here only for failures outside stg/preprod (unknown environment keeps the old behaviour).
 mention=""
 if [[ "$status" == "failure" && "$environment" != "stg" && "$environment" != "preprod" ]]; then
     mention="<!here> "
 fi
 
-actor="${GITHUB_ACTOR:-}"
-branch="${GITHUB_REF_NAME:-}"
-
 payload="$(jq -n \
-    --arg mention "$mention" --arg workflow "$workflow" --arg verb "$verb" \
-    --arg repo_name "$repo_name" --arg repo_url "$repo_url" \
-    --arg subject "$subject" --arg color "$color" \
-    --arg environment "$environment" --arg branch "$branch" \
-    --arg sha "$sha" --arg commit_url "$commit_url" --arg run_url "$run_url" \
-    --arg job "$job_name" --arg duration "$duration" \
-    --arg actor "$actor" --arg server "$server" \
-    --arg channel "${INPUT_SLACK_CHANNEL:-}" --arg username "${INPUT_SLACK_USERNAME:-}" \
-    --arg button_style "$button_style" '
+    --arg status "$status" --arg kind "$kind" --arg parts "$parts" --arg mention "$mention" \
+    --arg workflow "$workflow" --arg repo_name "$repo_name" --arg repo_url "$repo_url" \
+    --arg subject "$subject" --arg color "$color" --arg environment "$environment" \
+    --arg ref "$ref" --arg sha "$sha" --arg commit_url "$commit_url" --arg run_url "$run_url" \
+    --arg failed_step "$failed_step" --arg duration "$duration" \
+    --arg actor "${GITHUB_ACTOR:-}" --arg server "$server" \
+    --arg channel "${INPUT_SLACK_CHANNEL:-}" --arg username "${INPUT_SLACK_USERNAME:-}" '
     def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
-    def field($title; $value): if $value == "" then empty
-        else {type: "mrkdwn", text: "*\($title)*\n\($value)"} end;
-    ($subject | if length > 150 then .[0:149] + "…" else . end) as $subject
-    | {text: "\($mention)*\($workflow | esc)* \($verb) in <\($repo_url)|\($repo_name | esc)>"}
-    + (if $channel != "" then {channel: $channel} else {} end)
+    def plain: gsub("<[^|>]*\\|(?<t>[^>]*)>"; "\(.t)") | gsub("[*_`]"; "") | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&amp;"; "&");
+    ("*<\($repo_url)|\($repo_name | esc)>*") as $repo
+    | (if $environment == "" then "" else " on *\($environment | esc)*" end) as $on
+    | ([(if $ref == "" then empty else "from `\($ref | esc)`" end),
+        (if $sha == "" then empty else "(<\($commit_url)|`\($sha[0:7])`>)" end)] | join(" ")) as $src
+    | (if $actor == "" then "" else "<\($server)/\($actor)|\($actor | esc)>" end) as $who
+    | (if $who == "" then "" else " by \($who)" end) as $by
+    | (if $duration == "" then "" else " in \($duration)" end) as $in
+    | (if $failed_step == "" then "" else " at _\($failed_step | esc)_" end) as $at
+    | (if $parts == "" then "" else ": \($parts | esc)" end) as $what
+    | ({release: ["release started", "release", "release"],
+        migration: ["database migrated", "database migration", "database migration"],
+        repair: ["database repaired", "database repair", "database repair"]}[$kind]
+        // ["*\($workflow | esc)* succeeded", "*\($workflow | esc)*", "*\($workflow | esc)*"]) as $w
+    | (if $status == "failure" then
+          "\($mention)\($repo) \($w[1])\($on) failed\($at)\($what) \($src)\($by)"
+       elif $status == "cancelled" then
+          "\($repo) \($w[2])\($on) cancelled\($what) \($src)\(if $who == "" then "" else ", started by \($who)" end) · <\($run_url)|logs>"
+       elif $status == "success" or $status == "started" then
+          "\($repo) \($w[0])\($on)\($what) \($src)\($by)\($in) · <\($run_url)|logs>"
+       else
+          "\($repo) \($w[1])\($on) finished with status \($status | if . == "" then "unknown" else esc end)\($what) \($src)\($by) · <\($run_url)|logs>"
+       end | gsub("  +"; " ") | gsub(" \\)"; ")")) as $line
+    | ($subject | if length > 150 then .[0:149] + "…" else . end) as $subject
+    | (if $channel != "" then {channel: $channel} else {} end)
     + (if $username != "" then {username: $username} else {} end)
-    + {attachments: [{
-        color: $color,
-        fallback: "\($workflow) \($verb) in \($repo_name)",
-        blocks: (
-            (if $subject != "" then [{type: "context", elements: [{type: "mrkdwn", text: ($subject | esc)}]}] else [] end)
-            + [{type: "section", fields: [
-                field("Environment"; $environment),
-                field("Branch"; (if $branch == "" then "" else "\($branch | esc) · <\($commit_url)|`\($sha[0:7])`>" end)),
-                field("Job"; $job | esc),
-                field("Duration"; $duration),
-                field("Triggered by"; (if $actor == "" then "" else "<\($server)/\($actor)|\($actor)>" end))
-            ]}]
-            + [{type: "actions", elements: [
-                ({type: "button", text: {type: "plain_text", text: "View logs"}, url: $run_url}
-                    + (if $button_style == "" then {} else {style: $button_style} end)),
-                {type: "button", text: {type: "plain_text", text: "View commit"}, url: $commit_url}
-            ]}]
-        )
-    }]}')"
+    + if $status == "failure" then
+        {text: $line, attachments: [{
+            color: $color,
+            fallback: ($line | plain),
+            blocks: (
+                (if $subject != "" then [{type: "context", elements: [{type: "mrkdwn", text: ($subject | esc)}]}] else [] end)
+                + [{type: "actions", elements: [
+                    {type: "button", style: "danger", text: {type: "plain_text", text: "View logs"}, url: $run_url}]}]
+            )}]}
+      else
+        {attachments: [{color: $color, fallback: ($line | plain),
+            blocks: [{type: "section", text: {type: "mrkdwn", text: $line}}]}]}
+      end')"
 
-# Retries 429 and 5xx; the webhook never reaches the logs.
 if ! response="$(curl -sS --fail-with-body --max-time 10 --retry 3 --retry-max-time 30 \
     -H 'Content-Type: application/json' --data-binary @- "$WEBHOOK" <<< "$payload" 2>&1)"; then
     warn "Slack rejected the notification: ${response:0:300}"

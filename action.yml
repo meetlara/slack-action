@@ -16,6 +16,9 @@ inputs:
   environment:
     description: 'prd, stg or preprod. Defaults to the prefix of the workflow file name. Failures mention @here unless it is stg or preprod.'
     required: false
+  deployed:
+    description: 'What the job deploys, e.g. "Service + Worker" or "Lambdas". Defaults to what the job and step names say (api/service, worker, lambda).'
+    required: false
 runs:
   using: composite
   steps:
@@ -27,6 +30,7 @@ runs:
         INPUT_SLACK_CHANNEL: ${{ inputs.slack_channel }}
         INPUT_SLACK_USERNAME: ${{ inputs.slack_username }}
         INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_DEPLOYED: ${{ inputs.deployed }}
         GH_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/notify.sh"
 branding:

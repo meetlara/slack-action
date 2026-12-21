@@ -84,12 +84,11 @@ jobs:
           echo "$FAILING" | base64 -d > failing.json
           echo "$PASSING" | base64 -d > passing.json
           jq . failing.json passing.json
-          fields() { jq -r '[.attachments[0].blocks[] | select(.type == "section") | .fields[].text | gsub("\n"; " ")] | join(" | ")' "$1"; }
+          line() { jq -r '.attachments[0].blocks[0].text.text' "$1"; }
           [ "$(jq -r '.attachments[0].color' failing.json)" = "#E24B4A" ] || fail "default status should be failure"
-          jq -e '.text | contains("failed")' failing.json > /dev/null || fail "failing headline"
+          jq -e '.text | contains("failed at _Fail on purpose_")' failing.json > /dev/null || fail "failed step from the API"
           [ "$(jq -r '.attachments[0].color' passing.json)" = "#1D9E75" ] || fail "default status should be success"
-          jq -e '.text | contains("<!here>") | not' passing.json > /dev/null || fail "no @here on success"
-          fields failing.json | grep -q '\*Job\* Failing job' || fail "job name from the API"
-          fields failing.json | grep -qE '\*Duration\* [0-9]+(s|m)' || fail "duration from the API"
-          fields passing.json | grep -q '\*Environment\* stg' || fail "environment input"
+          jq -e '.text == null' passing.json > /dev/null || fail "no top-level text (and no @here) on success"
+          line passing.json | grep -q 'on \*stg\*' || fail "environment input"
+          line passing.json | grep -qE ' in [0-9]+(s|m) ' || fail "duration from the API"
           echo "OK"
