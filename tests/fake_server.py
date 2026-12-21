@@ -37,6 +37,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(open(path, "rb").read())
+        if os.path.exists(path + ".next"):  # what the next request gets
+            os.replace(path + ".next", path)
 
 
 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)

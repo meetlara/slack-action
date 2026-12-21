@@ -104,6 +104,15 @@ check "failure: failed step, escaped, and source" $'Failed at Deploy Api &amp; W
 check "failure: details" "Service + Worker · nmigueles · 4m 12s" "$(details)"
 check "failure: red" "#E24B4A" "$(p '.attachments[0].color')"
 check "failure: View logs is danger" danger "$(p '.attachments[0].blocks[-1].elements[0].style')"
+late() { mv "$work/jobs.json" "$work/jobs.json.next"; } # GitHub shows it only from the second request on
+jobs "Push docker lambda image" "Deploy lambda:failure"; late
+jobs "Push docker lambda image" "Deploy lambda:"
+notify "$push" INPUT_STATUS=failure
+check "failed step recorded late" "Failed at Deploy lambda" "$(p '.attachments[0].blocks[0].text.text | split("\n")[0]')"
+jobs "Push docker lambda image" "Deploy lambda:success"; late
+echo '{"jobs":[]}' > "$work/jobs.json"
+notify "$push"
+check "job recorded late" "Lambdas · nmigueles · 4m 12s" "$(details)"
 jobs "Make PRD DB migrations" "Run migrations:success"
 notify "$push" "$(wf prd-migrate-db.yml)"
 check "migration" "$R database migrated on *prd*" "$(title)"

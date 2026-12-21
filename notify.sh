@@ -51,7 +51,7 @@ fi
 
 api() {
     [[ -n "${GH_TOKEN:-}" ]] || return 1
-    curl -fsS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+    curl -fsS --max-time 5 --retry 2 --retry-max-time 10 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
         "${GITHUB_API_URL:-https://api.github.com}/repos/$repo_full/$1" 2>/dev/null
 }
 
@@ -75,11 +75,12 @@ duration=""
 steps="[]"
 failed_step=""
 fetch_job() {
-    local jobs job
+    local jobs
+    job=""
     jobs="$(api "actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=100")" || return 1
     job="$(jq -c --arg runner "$RUNNER_NAME" \
         '[.jobs[] | select(.runner_name == $runner and .status == "in_progress")] | if length == 1 then .[0] else empty end' <<< "$jobs" 2>/dev/null || true)"
-    [[ -n "$job" ]] || return 1
+    [[ -n "$job" ]] || return 0
     job_name="$(jq -r '.name' <<< "$job")"
     steps="$(jq -c '[.steps[]? | select(.conclusion != "skipped") | {name, conclusion}]' <<< "$job" 2>/dev/null || echo '[]')"
     failed_step="$(jq -r 'first(.[] | select(.conclusion == "failure") | .name) // ""' <<< "$steps")"
@@ -89,12 +90,13 @@ fetch_job() {
           elif . >= 60 then "\(. / 60 | floor)m \(. % 60)s"
           else "\(.)s" end' <<< "$job" 2>/dev/null || true)"
 }
-if [[ -n "${GITHUB_RUN_ID:-}" && -n "${RUNNER_NAME:-}" ]] && fetch_job; then
-    # GitHub records step results a few seconds late: on a failure, wait for the failed step to show up.
-    for _ in 1 2 3; do
-        [[ "$status" == "failure" && -z "$failed_step" ]] || break
-        sleep "${SLACK_ACTION_RETRY_DELAY:-3}"
+if [[ -n "${GITHUB_RUN_ID:-}" && -n "${RUNNER_NAME:-}" ]]; then
+    # GitHub records jobs and step results a few seconds late: wait for a job that has just started,
+    # and on a failure for the failed step. Without access to the API there is nothing to wait for.
+    for attempt in 1 2 3 4; do
         fetch_job || break
+        [[ -z "$job" || ("$status" == "failure" && -z "$failed_step") ]] || break
+        [[ "$attempt" == 4 ]] || sleep "${SLACK_ACTION_RETRY_DELAY:-3}"
     done
 fi
 
