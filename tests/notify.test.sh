@@ -46,7 +46,7 @@ notify() {
         GITHUB_WORKFLOW_REF="meetlara/chat-service/.github/workflows/prd-deploy-api.yml@refs/heads/main" \
         GITHUB_SERVER_URL=https://github.com GITHUB_API_URL="$base" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 \
         GITHUB_SHA=a1b2c3d4e5f6 GITHUB_REF_NAME=main GITHUB_ACTOR=nmigueles GITHUB_JOB=deploy \
-        GITHUB_EVENT_PATH="$work/event.json" RUNNER_NAME=runner-7 GH_TOKEN=token \
+        GITHUB_EVENT_PATH="$work/event.json" RUNNER_NAME=runner-7 GH_TOKEN=token SLACK_ACTION_RETRY_DELAY=0 \
         "$@" bash "$script" > "$work/log" 2>&1
     status=$?
 }

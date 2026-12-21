@@ -53,25 +53,33 @@ commit_url="$repo_url/commit/$sha"
 job_name="${GITHUB_JOB:-}"
 duration=""
 steps="[]"
-if [[ -n "${GH_TOKEN:-}" && -n "${GITHUB_RUN_ID:-}" && -n "${RUNNER_NAME:-}" ]]; then
+failed_step=""
+fetch_job() {
+    local jobs_url job
     jobs_url="${GITHUB_API_URL:-https://api.github.com}/repos/$repo_full/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=100"
-    if jobs="$(curl -fsS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$jobs_url" 2>/dev/null)"; then
-        job="$(jq -c --arg runner "$RUNNER_NAME" \
-            'first(.jobs[] | select(.runner_name == $runner and .status == "in_progress")) // empty' <<< "$jobs" 2>/dev/null || true)"
-        if [[ -n "$job" ]]; then
-            job_name="$(jq -r '.name' <<< "$job")"
-            steps="$(jq -c '[.steps[]? | select(.conclusion != "skipped") | {name, conclusion}]' <<< "$job" 2>/dev/null || echo '[]')"
-            duration="$(jq -r '
-                (now - (.started_at | sub("\\.[0-9]+"; "") | fromdateiso8601)) | floor
-                | if . >= 3600 then "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m"
-                  elif . >= 60 then "\(. / 60 | floor)m \(. % 60)s"
-                  else "\(.)s" end' <<< "$job" 2>/dev/null || true)"
-        fi
-    fi
+    jobs="$(curl -fsS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$jobs_url" 2>/dev/null)" || return 1
+    job="$(jq -c --arg runner "$RUNNER_NAME" \
+        'first(.jobs[] | select(.runner_name == $runner and .status == "in_progress")) // empty' <<< "$jobs" 2>/dev/null || true)"
+    [[ -n "$job" ]] || return 1
+    job_name="$(jq -r '.name' <<< "$job")"
+    steps="$(jq -c '[.steps[]? | select(.conclusion != "skipped") | {name, conclusion}]' <<< "$job" 2>/dev/null || echo '[]')"
+    failed_step="$(jq -r 'first(.[] | select(.conclusion == "failure") | .name) // ""' <<< "$steps")"
+    duration="$(jq -r '
+        (now - (.started_at | sub("\\.[0-9]+"; "") | fromdateiso8601)) | floor
+        | if . >= 3600 then "\(. / 3600 | floor)h \(. % 3600 / 60 | floor)m"
+          elif . >= 60 then "\(. / 60 | floor)m \(. % 60)s"
+          else "\(.)s" end' <<< "$job" 2>/dev/null || true)"
+}
+if [[ -n "${GH_TOKEN:-}" && -n "${GITHUB_RUN_ID:-}" && -n "${RUNNER_NAME:-}" ]] && fetch_job; then
+    # GitHub records step results a few seconds late: on a failure, wait for the failed step to show up.
+    for _ in 1 2 3; do
+        [[ "$status" == "failure" && -z "$failed_step" ]] || break
+        sleep "${SLACK_ACTION_RETRY_DELAY:-3}"
+        fetch_job || break
+    done
 fi
 
 # What the job does: a release (and which parts), a database migration or repair, or anything else.
-failed_step="$(jq -r 'first(.[] | select(.conclusion == "failure") | .name) // ""' <<< "$steps")"
 scan="$(jq -r --arg job "$job_name" \
     '[$job] + [.[].name | select(test("deploy|lambda|migrat|repair"; "i")) | select(test("report"; "i") | not)] | join("\n")' \
     <<< "$steps" | tr '[:upper:]' '[:lower:]')"
