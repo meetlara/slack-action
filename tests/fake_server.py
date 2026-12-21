@@ -1,7 +1,7 @@
 """Local stand-in for the Slack webhook and the GitHub jobs API, for the tests.
 
 POST /hook/<status>  saves the body to <dir>/payload.json and answers <status>.
-GET  .../jobs        answers the jobs JSON in <dir>/jobs.json (404 if missing).
+GET  .../jobs, .../pulls, .../pulls/<n>  answer <dir>/jobs.json, pulls.json and pull.json (404 if missing).
 Prints the port it listens on and then serves until killed.
 """
 import http.server
@@ -27,8 +27,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"ok" if status == 200 else b"invalid_payload")
 
     def do_GET(self):
-        path = os.path.join(directory, "jobs.json")
-        if "/jobs" not in self.path or not os.path.exists(path):
+        last = self.path.split("?")[0].rsplit("/", 1)[-1]
+        path = os.path.join(directory, "pull.json" if last.isdigit() else f"{last}.json")
+        if last not in ("jobs", "pulls") and not last.isdigit() or not os.path.exists(path):
             self.send_response(404)
             self.end_headers()
             return

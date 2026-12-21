@@ -26,31 +26,38 @@ jobs:
 
 ## The message
 
-One line per job, with **View logs** and **View commit** buttons and a color bar: green on success, amber when cancelled,
-red on failure. **View logs** opens the exact run attempt.
+A short message per job, with a color bar: green on success, amber when cancelled, red on failure.
 
 ```
-employee-service release started on stg: Service + Worker from main (3dfac54) by nmigueles in 1m 51s
-chat-service database migrated on prd from main (a1b2c3d) by fkmurphy in 42s
-employee-service release on stg cancelled: Lambdas from main (3dfac54), started by nmigueles
+employee-service release started on stg
+chore/generate-cache-pnpm-install (#516)
+Service + Worker · nmigueles · 1m 51s
+[View logs] [View PR]
 ```
 
 "Release started" is deliberate: the deploy actions hand the new version to ECS and Lambda and do not wait for the rollout.
 
-Failures say which step failed, add the commit message (or PR title), and mention `@here` unless the environment is `stg` or `preprod`:
+Failures add the step that failed, and mention `@here` unless the environment is `stg` or `preprod`:
 
 ```
-@here chat-service release on prd failed at Deploy Api & Worker to ECS: Service + Worker from main (a1b2c3d) by nmigueles
+@here chat-service release failed on prd
+Failed at Deploy Api & Worker to ECS
+lara-1477-whatsapp-bot-reactions (#2523)
+Service + Worker · nmigueles · 4m 12s
+[View logs] [View PR]
 ```
 
-- **What was deployed** (Service, Worker, Lambdas) comes from the job and step names (`api`/`service`, `worker`,
-  `lambda`). Jobs or steps with `migrat` or `repair` read as a database migration or repair. Set `deployed` to override.
-  Other workflows use their name: "*Build* succeeded".
-- **The ref** is the `ref` input of a manual run (with the commit that was checked out), else the PR branch, else the branch or tag of the run.
+- **The branch** is the one of the PR that merged the deployed commit. Without a PR (a manual run of another branch, a direct
+  push) it is the ref and its commit, with **View commit** instead of **View PR**. Only the last PR is shown, even if a deploy
+  brings several. Names over 50 characters are cut.
+- **What was deployed** (Service, Worker, Lambdas) comes from the job and step names (`api`/`service`, `worker`, `lambda`).
+  Jobs or steps with `migrat` or `repair` read as "database migrated" or "database repaired". Set `deployed` to override.
+  Other workflows use their name: "Build succeeded".
 - **The environment** comes from the workflow file name (`prd-*`, `stg-*`, any name with `preprod`) or the `environment` input.
+- **View logs** opens the exact run attempt.
 
-The job name, steps and duration come from the GitHub API with the workflow token. If the workflow restricts
-`permissions`, add `actions: read`; without it the action only sees the job id, and the message has no duration or failed step.
+The PR, job steps and duration come from the GitHub API with the workflow token. If the workflow restricts `permissions`, add
+`actions: read` and `pull-requests: read`; without them those parts are left out.
 
 A Slack failure never fails the job: the action retries 429 and 5xx responses and then only logs a warning.
 

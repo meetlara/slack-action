@@ -18,8 +18,7 @@ status="$(printf '%s' "$status" | tr '[:upper:]' '[:lower:]')"
 workflow="${GITHUB_WORKFLOW:-workflow}"
 repo_full="${GITHUB_REPOSITORY:?}"
 repo_name="${repo_full#*/}"
-server="${GITHUB_SERVER_URL:-https://github.com}"
-repo_url="$server/$repo_full"
+repo_url="${GITHUB_SERVER_URL:-https://github.com}/$repo_full"
 run_url="$repo_url/actions/runs/${GITHUB_RUN_ID:-0}"
 [[ -n "${GITHUB_RUN_ATTEMPT:-}" ]] && run_url="$run_url/attempts/$GITHUB_RUN_ATTEMPT"
 
@@ -37,25 +36,38 @@ if [[ -z "$environment" ]]; then
     esac
 fi
 
-# Commit message or PR title, and the commit the run is about.
+# What was deployed: the "ref" input of a manual run, else the PR branch, else the workflow's ref.
 event_file="${GITHUB_EVENT_PATH:-/dev/null}"
 [[ -s "$event_file" ]] || event_file=/dev/null
-subject="$(jq -r '
-    if .pull_request then "#\(.pull_request.number) \(.pull_request.title)"
-    elif .issue.pull_request then "#\(.issue.number) \(.issue.title)"
-    else (.head_commit.message // .workflow_run.head_commit.message // "")
-    end | split("\n")[0] // ""' "$event_file" 2>/dev/null || true)"
-sha="$(jq -r '.pull_request.head.sha // empty' "$event_file" 2>/dev/null || true)"
-sha="${sha:-${GITHUB_SHA:-}}"
-
-# What was deployed: the "ref" input of a manual run, else the PR branch, else the workflow's ref.
-input_ref="$(jq -r '.inputs.ref // empty' "$event_file" 2>/dev/null || true)"
+event() { jq -r "$1 // empty" "$event_file" 2>/dev/null || true; }
+input_ref="$(event .inputs.ref)"
 ref="${input_ref:-${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}}"
+sha="$(event .pull_request.head.sha)"
+sha="${sha:-${GITHUB_SHA:-}}"
 if [[ -n "$input_ref" && "$input_ref" != "${GITHUB_REF_NAME:-}" ]]; then
     # GITHUB_SHA is the commit of the workflow's branch, not of the "ref" input: read it from the checkout.
     sha="$(git -C "${GITHUB_WORKSPACE:-/nonexistent}" rev-parse HEAD 2>/dev/null || true)"
 fi
-commit_url="$repo_url/commit/$sha"
+
+api() {
+    [[ -n "${GH_TOKEN:-}" ]] || return 1
+    curl -fsS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+        "${GITHUB_API_URL:-https://api.github.com}/repos/$repo_full/$1" 2>/dev/null
+}
+
+# The PR it comes from: the one of the event, else the one that merged this commit (or is open for this
+# branch). Best effort: needs "pull-requests: read" on the token.
+pr_number="$(event '.pull_request.number // (.issue | select(.pull_request) | .number)')"
+if [[ -n "$pr_number" ]]; then
+    branch="${GITHUB_HEAD_REF:-}"
+    [[ -n "$branch" ]] || branch="$(api "pulls/$pr_number" | jq -r '.head.ref // empty' 2>/dev/null || true)"
+elif [[ -n "$sha" ]]; then
+    pr="$(api "commits/$sha/pulls" | jq -r --arg sha "$sha" --arg ref "$ref" '
+        first((.[] | select(.merged_at != null and .merge_commit_sha == $sha)),
+              (.[] | select(.state == "open" and .head.ref == $ref))) | "\(.number) \(.head.ref)"' 2>/dev/null || true)"
+    pr_number="${pr%% *}"
+    branch="${pr#* }"
+fi
 
 # Job name and duration from the API, best effort: needs "actions: read" on the token.
 job_name="${GITHUB_JOB:-}"
@@ -63,9 +75,8 @@ duration=""
 steps="[]"
 failed_step=""
 fetch_job() {
-    local jobs_url job
-    jobs_url="${GITHUB_API_URL:-https://api.github.com}/repos/$repo_full/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=100"
-    jobs="$(curl -fsS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$jobs_url" 2>/dev/null)" || return 1
+    local jobs job
+    jobs="$(api "actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=100")" || return 1
     job="$(jq -c --arg runner "$RUNNER_NAME" \
         '[.jobs[] | select(.runner_name == $runner and .status == "in_progress")] | if length == 1 then .[0] else empty end' <<< "$jobs" 2>/dev/null || true)"
     [[ -n "$job" ]] || return 1
@@ -78,7 +89,7 @@ fetch_job() {
           elif . >= 60 then "\(. / 60 | floor)m \(. % 60)s"
           else "\(.)s" end' <<< "$job" 2>/dev/null || true)"
 }
-if [[ -n "${GH_TOKEN:-}" && -n "${GITHUB_RUN_ID:-}" && -n "${RUNNER_NAME:-}" ]] && fetch_job; then
+if [[ -n "${GITHUB_RUN_ID:-}" && -n "${RUNNER_NAME:-}" ]] && fetch_job; then
     # GitHub records step results a few seconds late: on a failure, wait for the failed step to show up.
     for _ in 1 2 3; do
         [[ "$status" == "failure" && -z "$failed_step" ]] || break
@@ -128,48 +139,50 @@ fi
 payload="$(jq -n \
     --arg status "$status" --arg kind "$kind" --arg parts "$parts" --arg mention "$mention" \
     --arg workflow "$workflow" --arg repo_name "$repo_name" --arg repo_url "$repo_url" \
-    --arg subject "$subject" --arg color "$color" --arg environment "$environment" \
-    --arg ref "$ref" --arg sha "$sha" --arg commit_url "$commit_url" --arg run_url "$run_url" \
+    --arg color "$color" --arg environment "$environment" --arg ref "$ref" --arg sha "$sha" \
+    --arg pr "$pr_number" --arg branch "${branch:-}" --arg run_url "$run_url" \
     --arg failed_step "$failed_step" --arg duration "$duration" \
-    --arg actor "${GITHUB_TRIGGERING_ACTOR:-${GITHUB_ACTOR:-}}" --arg server "$server" \
+    --arg actor "${GITHUB_TRIGGERING_ACTOR:-${GITHUB_ACTOR:-}}" \
     --arg channel "${INPUT_SLACK_CHANNEL:-}" --arg username "${INPUT_SLACK_USERNAME:-}" '
     def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
-    def plain: gsub("<[^|>]*\\|(?<t>[^>]*)>"; "\(.t)") | gsub("[*_`]"; "") | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&amp;"; "&");
-    ("*<\($repo_url)|\($repo_name | esc)>*") as $repo
-    | (if $environment == "" then "" else " on *\($environment | esc)*" end) as $on
-    | ([(if $ref == "" then empty else "from `\($ref | esc)`" end),
-        (if $sha == "" then empty else "(`\($sha[0:7])`)" end)] | join(" ")) as $src
-    | (if $actor == "" then "" else "<\($server)/\($actor)|\($actor | esc)>" end) as $who
-    | (if $who == "" then "" else " by \($who)" end) as $by
-    | (if $duration == "" then "" else " in \($duration)" end) as $in
-    | (if $failed_step == "" then "" else " at _\($failed_step | esc)_" end) as $at
-    | (if $parts == "" then "" else ": \($parts | esc)" end) as $what
-    | ({release: ["release started", "release", "release"],
-        migration: ["database migrated", "database migration", "database migration"],
-        repair: ["database repaired", "database repair", "database repair"]}[$kind]
-        // ["*\($workflow | esc)* succeeded", "*\($workflow | esc)*", "*\($workflow | esc)*"]) as $w
-    | (if $status == "failure" then
-          "\($mention)\($repo) \($w[1])\($on) failed\($at)\($what) \($src)\($by)"
-       elif $status == "cancelled" then
-          "\($repo) \($w[2])\($on) cancelled\($what) \($src)\(if $who == "" then "" else ", started by \($who)" end)"
+    # Slack wraps attachments at about 600px: keep long branch names in one line.
+    def code: if . == "" then empty else "`\(if length > 50 then .[0:49] + "…" else . end | esc)`" end;
+    def button($text; $url): {type: "button", text: {type: "plain_text", text: $text}, url: $url};
+    ({success: "succeeded", started: "started", failure: "failed", cancelled: "cancelled"}[$status]
+        // "finished with status \(if $status == "" then "unknown" else $status | esc end)") as $result
+    | (if $kind == "generic" then "*\($workflow | esc)* \($result)"
        elif $status == "success" or $status == "started" then
-          "\($repo) \($w[0])\($on)\($what) \($src)\($by)\($in)"
-       else
-          "\($repo) \($w[1])\($on) finished with status \($status | if . == "" then "unknown" else esc end)\($what) \($src)\($by)"
-       end | gsub("  +"; " ") | gsub(" \\)"; ")")) as $line
-    | ($subject | if length > 150 then .[0:149] + "…" else . end) as $subject
+          {release: "release started", migration: "database migrated", repair: "database repaired"}[$kind]
+       else "\({release: "release", migration: "database migration", repair: "database repair"}[$kind]) \($result)"
+       end) as $what
+    | (if $environment == "" then "" else " on *\($environment | esc)*" end) as $on
+    | "*<\($repo_url)|\($repo_name | esc)>* \($what)\($on)" as $title
+    | (if $pr != "" then [($branch | code), "(#\($pr))"]
+       elif $sha != "" and ($sha | startswith($ref)) then [($sha[0:7] | code)]
+       else [($ref | code), (if $sha == "" then empty else "(`\($sha[0:7])`)" end)]
+       end | join(" ")) as $source
+    | ([$parts, (if $status == "cancelled" and $actor != "" then "started by \($actor)" else $actor end), $duration]
+        | map(select(. != "") | esc) | join(" · ")) as $details
+    | ([(if $status == "failure" then (if $failed_step == "" then empty else "Failed at \($failed_step | esc)" end)
+         else $title end), $source] | map(select(. != "")) | join("\n")) as $body
     | (if $channel != "" then {channel: $channel} else {} end)
     + (if $username != "" then {username: $username} else {} end)
-    + ({type: "actions", elements: (
-            [{type: "button", text: {type: "plain_text", text: "View logs"}, url: $run_url}
-                + (if $status == "failure" then {style: "danger"} else {} end)]
-            + (if $sha == "" then [] else [{type: "button", text: {type: "plain_text", text: "View commit"}, url: $commit_url}] end)
-        )} as $buttons
-    # The line goes in "text", not in the attachment: Slack wraps attachments at about 600px.
-    | {text: $line, attachments: [{color: $color, fallback: ($line | plain), blocks: (
-        (if $status == "failure" and $subject != "" then
-            [{type: "context", elements: [{type: "mrkdwn", text: ($subject | esc)}]}] else [] end)
-        + [$buttons])}]})')"
+    # Slack only notifies @here from "text", so failures have their title there, above the color bar.
+    + (if $status == "failure" then {text: "\($mention)\($title)"} else {} end)
+    + {attachments: [{
+        color: $color,
+        fallback: "\($repo_name) \($what)\($on)" | gsub("\\*"; "") | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&amp;"; "&"),
+        blocks: (
+            (if $body == "" then [] else [{type: "section", text: {type: "mrkdwn", text: $body}}] end)
+            + (if $details == "" then [] else [{type: "context", elements: [{type: "mrkdwn", text: $details}]}] end)
+            + [{type: "actions", elements: [
+                button("View logs"; $run_url) + (if $status == "failure" then {style: "danger"} else {} end),
+                (if $pr != "" then button("View PR"; "\($repo_url)/pull/\($pr)")
+                 elif $sha != "" then button("View commit"; "\($repo_url)/commit/\($sha)")
+                 else empty end)
+            ]}]
+        )
+    }]}')"
 
 if ! response="$(curl -sS --fail-with-body --max-time 10 --retry 3 --retry-max-time 30 \
     -H 'Content-Type: application/json' --data-binary @- "$WEBHOOK" <<< "$payload" 2>&1)"; then

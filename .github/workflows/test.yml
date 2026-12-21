@@ -84,11 +84,12 @@ jobs:
           echo "$FAILING" | base64 -d > failing.json
           echo "$PASSING" | base64 -d > passing.json
           jq . failing.json passing.json
-          line() { jq -r .text "$1"; }
+          section() { jq -r '.attachments[0].blocks[0].text.text' "$1"; }
+          details() { jq -r '.attachments[0].blocks[] | select(.type == "context") | .elements[0].text' "$1"; }
           [ "$(jq -r '.attachments[0].color' failing.json)" = "#E24B4A" ] || fail "default status should be failure"
-          jq -e '.text | contains("failed at _Fail on purpose_")' failing.json > /dev/null || fail "failed step from the API"
+          section failing.json | grep -qx 'Failed at Fail on purpose' || fail "failed step from the API"
           [ "$(jq -r '.attachments[0].color' passing.json)" = "#1D9E75" ] || fail "default status should be success"
-          jq -e '.text | contains("<!here>") | not' passing.json > /dev/null || fail "no @here on success"
-          line passing.json | grep -q 'on \*stg\*' || fail "environment input"
-          line passing.json | grep -qE ' in ([0-9]+m )?[0-9]+s$' || fail "duration from the API"
+          jq -e '.text == null' passing.json > /dev/null || fail "no top-level text (and no @here) on success"
+          section passing.json | grep -q 'on \*stg\*' || fail "environment input"
+          details passing.json | grep -qE '([0-9]+m )?[0-9]+s$' || fail "duration from the API"
           echo "OK"

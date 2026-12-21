@@ -26,7 +26,9 @@ check() { # check <description> <expected> <actual>
 }
 p() { jq -r "$1" "$work/payload.json" 2>/dev/null; }
 buttons() { p '[.attachments[0].blocks[-1].elements[] | "\(.text.text) \(.url)"] | join(", ")'; }
-line() { p .text; }
+title() { p '(.text // (.attachments[0].blocks[0].text.text | split("\n")[0]))'; }
+source_line() { p '.attachments[0].blocks[0].text.text | split("\n")[-1]'; }
+details() { p '.attachments[0].blocks[] | select(.type == "context") | .elements[0].text' | sed 's/4m 1[23]s$/4m 12s/'; } # the clock may tick
 jobs() { # jobs <job name> <step:conclusion>...  (plus a finished job on the same runner, which must be ignored)
     local name="$1"; shift
     local steps="" s started
@@ -53,72 +55,93 @@ notify() {
 }
 
 R='*<https://github.com/meetlara/chat-service|chat-service>*'
-SRC='from `main` (`a1b2c3d`)'
-BY='by <https://github.com/nmigueles|nmigueles>'
-push='{"head_commit":{"message":"fix(helpdesk): retry <search> & reload\n\nbody"}}'
-dur() { sed -E 's/ in 4m 1[23]s$/ in 4m 12s/'; } # the clock may tick during the run
+repo=https://github.com/meetlara/chat-service
+logs="View logs $repo/actions/runs/42/attempts/2"
+push='{"head_commit":{"message":"fix: x"}}'
+wf() { echo "GITHUB_WORKFLOW_REF=meetlara/chat-service/.github/workflows/$1@refs/heads/main"; }
 
-# Without the jobs API: a release (from the workflow file name), no parts, no duration.
+# Without the API: a release (from the workflow file name), no parts, duration or PR.
 notify "$push"
 check "success: exit 0" 0 "$status"
-check "success: release, env from file" "$R release started on *prd* $SRC $BY" "$(line)"
+check "success: title, env from file" "$R release started on *prd*" "$(title)"
+check "success: no top-level text" null "$(p .text)"
 check "success: green" "#1D9E75" "$(p '.attachments[0].color')"
-check "success: no @here" false "$(p '.text | contains("<!here>")')"
-check "success: only the buttons in the attachment, no subject" actions "$(p '[.attachments[0].blocks[].type] | join(",")')"
-check "success: buttons" "View logs https://github.com/meetlara/chat-service/actions/runs/42/attempts/2, View commit https://github.com/meetlara/chat-service/commit/a1b2c3d4e5f6" "$(buttons)"
-check "success: plain fallback" "chat-service release started on prd from main (a1b2c3d) by nmigueles" "$(p '.attachments[0].fallback')"
+check "no PR: ref and commit" '`main` (`a1b2c3d`)' "$(source_line)"
+check "no PR: View commit" "$logs, View commit $repo/commit/a1b2c3d4e5f6" "$(buttons)"
+check "details: only who" nmigueles "$(details)"
+check "plain fallback" "chat-service release started on prd" "$(p '.attachments[0].fallback')"
 check "no channel override by default" null "$(p .channel)"
+
+# The merged PR, from the commit.
+pull() { printf '{"number":%s,"state":"%s","merged_at":%s,"merge_commit_sha":"%s","head":{"ref":"%s"}}' "$@"; }
+echo "[$(pull 9 closed '"2026-12-01"' 000000 old/branch),$(pull 516 closed '"2026-12-21"' a1b2c3d4e5f6 lara-1477-reactions)]" > "$work/pulls.json"
+notify "$push"
+check "merged PR: branch and number" '`lara-1477-reactions` (#516)' "$(source_line)"
+check "merged PR: View PR" "$logs, View PR $repo/pull/516" "$(buttons)"
+long=nicolasmigueles/lara-1378-mcp-service-annotation-ailaramultiplex-para-no-duplicar
+echo "[$(pull 7 closed '"2026-12-21"' a1b2c3d4e5f6 "$long")]" > "$work/pulls.json"
+notify "$push"
+check "long branch: cut at 50" "\`${long:0:49}…\` (#7)" "$(source_line)"
+echo "[$(pull 9 closed '"2026-12-01"' 000000 old/branch)]" > "$work/pulls.json"
+notify "$push"
+check "a PR that only contains the commit is ignored" '`main` (`a1b2c3d`)' "$(source_line)"
+echo "[$(pull 20 open null 000000 feat/x)]" > "$work/pulls.json"
+notify "$push" GITHUB_REF_NAME=feat/x
+check "open PR of the deployed branch" '`feat/x` (#20)' "$(source_line)"
+rm -f "$work/pulls.json"
 
 # With the jobs API: parts, duration and the failed step.
 jobs "Deploy API & Worker to STG ECS" "Check out the repo:success" "Deploy Api & Worker to ECS:success" "Report the deployment to Visma SDOP:success"
 notify "$push"
-check "parts from job and steps, duration" "$R release started on *prd*: Service + Worker $SRC $BY in 4m 12s" "$(line | dur)"
+check "parts from job and steps, duration" "Service + Worker · nmigueles · 4m 12s" "$(details)"
 jobs "Push docker lambda image" "Deploy lambda:success"
 notify "$push"
-check "lambdas" "$R release started on *prd*: Lambdas $SRC $BY in 4m 12s" "$(line | dur)"
+check "lambdas" "Lambdas · nmigueles · 4m 12s" "$(details)"
 jobs "Deploy PRD to ECS" "Log deployment start:success" "Deploy Api & Worker to ECS:failure" "Report the deployment to Visma SDOP:skipped"
 notify "$push" INPUT_STATUS=failure
-check "failure: @here, failed step, parts" "<!here> $R release on *prd* failed at _Deploy Api &amp; Worker to ECS_: Service + Worker $SRC $BY" "$(p .text)"
+check "failure: @here and title" "<!here> $R release failed on *prd*" "$(p .text)"
+check "failure: failed step, escaped, and source" $'Failed at Deploy Api &amp; Worker to ECS\n`main` (`a1b2c3d`)' "$(p '.attachments[0].blocks[0].text.text')"
+check "failure: details" "Service + Worker · nmigueles · 4m 12s" "$(details)"
 check "failure: red" "#E24B4A" "$(p '.attachments[0].color')"
-check "failure: commit subject, first line, escaped" 'fix(helpdesk): retry &lt;search&gt; &amp; reload' "$(p '.attachments[0].blocks[0].elements[0].text')"
-check "failure: View logs opens the run attempt" https://github.com/meetlara/chat-service/actions/runs/42/attempts/2 "$(p '.attachments[0].blocks[-1].elements[0].url')"
-check "failure: both buttons" "View logs, View commit" "$(p '[.attachments[0].blocks[-1].elements[].text.text] | join(", ")')"
 check "failure: View logs is danger" danger "$(p '.attachments[0].blocks[-1].elements[0].style')"
 jobs "Make PRD DB migrations" "Run migrations:success"
-notify "$push" GITHUB_WORKFLOW_REF="meetlara/chat-service/.github/workflows/prd-migrate-db.yml@refs/heads/main"
-check "migration" "$R database migrated on *prd* $SRC $BY in 4m 12s" "$(line | dur)"
-notify "$push" INPUT_STATUS=failure GITHUB_WORKFLOW_REF="meetlara/chat-service/.github/workflows/prd-migrate-db.yml@refs/heads/main"
-check "migration failure" "<!here> $R database migration on *prd* failed $SRC $BY" "$(p .text)"
+notify "$push" "$(wf prd-migrate-db.yml)"
+check "migration" "$R database migrated on *prd*" "$(title)"
+check "migration: details" "nmigueles · 4m 12s" "$(details)"
+notify "$push" INPUT_STATUS=failure "$(wf prd-migrate-db.yml)"
+check "migration failure" "<!here> $R database migration failed on *prd*" "$(title)"
+check "failure without a failed step: only the source" '`main` (`a1b2c3d`)' "$(p '.attachments[0].blocks[0].text.text')"
 jobs "Make PRD DB repair" "Run repair:success"
 notify "$push"
-check "repair" "$R database repaired on *prd* $SRC $BY in 4m 12s" "$(line | dur)"
+check "repair" "$R database repaired on *prd*" "$(title)"
 rm -f "$work/jobs.json"
 
 notify "$push" INPUT_DEPLOYED="Service"
-check "deployed input wins" "$R release started on *prd*: Service $SRC $BY" "$(line)"
-notify "$push" INPUT_STATUS=cancelled
-check "cancelled" "$R release on *prd* cancelled $SRC, started by <https://github.com/nmigueles|nmigueles>" "$(line)"
-check "cancelled: amber" "#EF9F27" "$(p '.attachments[0].color')"
+check "deployed input wins" "Service · nmigueles" "$(details)"
 notify "$push" GITHUB_JOB=deploy_api
-check "parts from the job id without the API" true "$(line | grep -qF '*prd*: Service from' && echo true || echo false)"
+check "parts from the job id without the API" "Service · nmigueles" "$(details)"
+notify "$push" INPUT_STATUS=cancelled
+check "cancelled" "$R release cancelled on *prd*" "$(title)"
+check "cancelled: who started it" "started by nmigueles" "$(details)"
+check "cancelled: amber" "#EF9F27" "$(p '.attachments[0].color')"
 notify "$push" GITHUB_TRIGGERING_ACTOR=fkmurphy
-check "re-run: credits who re-ran it" true "$(line | grep -qF 'by <https://github.com/fkmurphy|fkmurphy>' && echo true || echo false)"
+check "re-run: credits who re-ran it" fkmurphy "$(details)"
 notify "$push" INPUT_STATUS=bogus
-check "unknown status" "$R release on *prd* finished with status bogus $SRC $BY" "$(line)"
+check "unknown status" "$R release finished with status bogus on *prd*" "$(title)"
 notify "$push" INPUT_STATUS= JOB_STATUS=Failure
 check "empty status falls back to job.status" "#E24B4A" "$(p '.attachments[0].color')"
 
-notify "$push" INPUT_STATUS=failure GITHUB_WORKFLOW_REF="meetlara/chat-service/.github/workflows/stg-deploy-main.yml@refs/heads/main"
-check "stg failure: no @here" false "$(p '.text | contains("<!here>")')"
-check "stg in the line" true "$(p '.text | contains("on *stg*")')"
-notify "$push" INPUT_STATUS=failure GITHUB_WORKFLOW_REF="meetlara/x/.github/workflows/prd-deploy-preprod-api.yml@refs/heads/main"
-check "preprod failure: no @here" false "$(p '.text | contains("<!here>")')"
-notify "$push" INPUT_STATUS=failure GITHUB_WORKFLOW_REF="meetlara/x/.github/workflows/build.yml@refs/heads/main"
-check "not a deploy, unknown env: workflow name and @here" "<!here> $R *Production Deploy* failed $SRC $BY" "$(p .text)"
-notify "$push" INPUT_STATUS=success GITHUB_WORKFLOW_REF="meetlara/x/.github/workflows/build.yml@refs/heads/main"
-check "not a deploy: success" "$R *Production Deploy* succeeded $SRC $BY" "$(line)"
+notify "$push" INPUT_STATUS=failure "$(wf stg-deploy-main.yml)"
+check "stg failure: no @here" "$R release failed on *stg*" "$(title)"
+notify "$push" INPUT_STATUS=failure "$(wf prd-deploy-preprod-api.yml)"
+check "preprod failure: no @here" "$R release failed on *preprod*" "$(title)"
 notify "$push" INPUT_ENVIRONMENT=stg INPUT_STATUS=failure
-check "environment input wins" false "$(p '.text | contains("<!here>")')"
+check "environment input wins" "$R release failed on *stg*" "$(title)"
+notify "$push" INPUT_STATUS=failure "$(wf build.yml)"
+check "not a deploy, unknown env: workflow name and @here" "<!here> $R *Production Deploy* failed" "$(title)"
+notify "$push" "$(wf build.yml)" GITHUB_WORKFLOW='Build <a> & b'
+check "not a deploy: success, escaped" "$R *Build &lt;a&gt; &amp; b* succeeded" "$(title)"
+check "fallback is not escaped" "chat-service Build <a> & b succeeded" "$(p '.attachments[0].fallback')"
 
 git init -q "$work/repo"
 tree="$(git -C "$work/repo" write-tree)"
@@ -126,18 +149,27 @@ deployed="$(GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMM
 git -C "$work/repo" update-ref HEAD "$deployed"
 manual='{"inputs":{"ref":"release/1.2"}}'
 notify "$manual" GITHUB_REF_NAME=chore/x GITHUB_WORKSPACE="$work/repo"
-check "manual run: ref input and its checked-out commit" true "$(line | grep -qF "from \`release/1.2\` (\`${deployed:0:7}\`) by" && echo true || echo false)"
-check "manual run: View commit opens the deployed commit" "https://github.com/meetlara/chat-service/commit/$deployed" "$(p '.attachments[0].blocks[-1].elements[1].url')"
+check "manual run: ref input and its checked-out commit" "\`release/1.2\` (\`${deployed:0:7}\`)" "$(source_line)"
+check "manual run: View commit opens the deployed commit" "$logs, View commit $repo/commit/$deployed" "$(buttons)"
+notify "{\"inputs\":{\"ref\":\"$deployed\"}}" GITHUB_REF_NAME=chore/x GITHUB_WORKSPACE="$work/repo"
+check "manual run of a commit: shown once" "\`${deployed:0:7}\`" "$(source_line)"
 notify "$manual" GITHUB_REF_NAME=chore/x
-check "manual run without a checkout: no wrong commit" true "$(line | grep -qF 'from `release/1.2` by' && echo true || echo false)"
-check "manual run without a checkout: only View logs" 1 "$(p '.attachments[0].blocks[-1].elements | length')"
-notify '{"pull_request":{"number":12,"title":"Add retries","head":{"sha":"ffff0000aaaa"}}}' INPUT_STATUS=failure GITHUB_HEAD_REF=feat/retries GITHUB_REF_NAME=12/merge
-check "PR: head branch and sha" true "$(p .text | grep -qF 'from `feat/retries` (`ffff000`)' && echo true || echo false)"
-check "PR: title as subject" '#12 Add retries' "$(p '.attachments[0].blocks[0].elements[0].text')"
-notify '{"issue":{"number":7,"title":"Deploy me","pull_request":{}}}' INPUT_STATUS=failure
-check "comment on PR: PR title" '#7 Deploy me' "$(p '.attachments[0].blocks[0].elements[0].text')"
-notify '{}' INPUT_STATUS=failure
-check "no subject: only the button" actions "$(p '.attachments[0].blocks[0].type')"
+check "manual run without a checkout: no wrong commit" '`release/1.2`' "$(source_line)"
+check "manual run without a checkout: only View logs" "$logs" "$(buttons)"
+
+notify '{"pull_request":{"number":12,"head":{"sha":"ffff0000aaaa"}}}' GITHUB_HEAD_REF=feat/retries GITHUB_REF_NAME=12/merge
+check "PR event" '`feat/retries` (#12)' "$(source_line)"
+echo '{"head":{"ref":"feat/comment"}}' > "$work/pull.json"
+notify '{"issue":{"number":7,"pull_request":{}}}'
+check "comment on a PR: its branch" '`feat/comment` (#7)' "$(source_line)"
+check "comment on a PR: View PR" "$logs, View PR $repo/pull/7" "$(buttons)"
+rm -f "$work/pull.json"
+notify '{"issue":{"number":7,"pull_request":{}}}'
+check "comment on a PR without the API: only the number" '(#7)' "$(source_line)"
+notify '{"issue":{"number":7}}'
+check "comment on an issue is not a PR" '`main` (`a1b2c3d`)' "$(source_line)"
+notify '{}' GH_TOKEN=
+check "no event data or token" "$R release started on *prd*" "$(title)"
 notify "$push" INPUT_SLACK_CHANNEL=deploy INPUT_SLACK_USERNAME=Github
 check "channel override" deploy "$(p .channel)"
 check "username override" Github "$(p .username)"
@@ -153,7 +185,7 @@ check "400: exit 0" 0 "$status"
 check "400: webhook not printed" false "$(grep -q "$base" "$work/log" && echo true || echo false)"
 notify "$push" INPUT_SLACK_WEBHOOK_URL=
 check "no webhook: exit 0" 0 "$status"
-check "no webhook: nothing sent" "" "$(p .text)"
+check "no webhook: nothing sent" "" "$(p .)"
 check "no webhook: warning" true "$(grep -q 'missing Slack webhook URL' "$work/log" && echo true || echo false)"
 
 echo
