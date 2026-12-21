@@ -1,31 +1,95 @@
-name: Notification
+name: Test
 
 on:
+  pull_request:
   push:
-    paths:
-      - ".github/workflows/**"
-      - "src/index.js"
+    branches: [master]
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
-  test:
+  unit:
+    name: Unit tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: ./
         with:
-          status: success
-          slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
-        if: always()
+          persist-credentials: false
+      - run: bash tests/notify.test.sh
 
+  # Runs the action on a real runner against a local fake webhook, without
+  # passing status, after a failing step: checks the job.status default.
+  failing:
+    name: Failing job
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    outputs:
+      payload: ${{ steps.capture.outputs.payload }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Start fake webhook
+        run: |
+          mkdir -p "$RUNNER_TEMP/hook"
+          python3 tests/fake_server.py "$RUNNER_TEMP/hook" > "$RUNNER_TEMP/hook/port" &
+          for _ in $(seq 50); do [ -s "$RUNNER_TEMP/hook/port" ] && break; sleep 0.1; done
+          echo "HOOK=http://127.0.0.1:$(cat "$RUNNER_TEMP/hook/port")/hook/200" >> "$GITHUB_ENV"
+      - name: Fail on purpose
+        run: exit 1
+      - uses: ./
+        if: always()
+        with:
+          slack_webhook_url: ${{ env.HOOK }}
+      - id: capture
+        if: always()
+        run: echo "payload=$(base64 -w0 "$RUNNER_TEMP/hook/payload.json")" >> "$GITHUB_OUTPUT"
+
+  passing:
+    name: Passing job
+    runs-on: ubuntu-latest
+    outputs:
+      payload: ${{ steps.capture.outputs.payload }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Start fake webhook
+        run: |
+          mkdir -p "$RUNNER_TEMP/hook"
+          python3 tests/fake_server.py "$RUNNER_TEMP/hook" > "$RUNNER_TEMP/hook/port" &
+          for _ in $(seq 50); do [ -s "$RUNNER_TEMP/hook/port" ] && break; sleep 0.1; done
+          echo "HOOK=http://127.0.0.1:$(cat "$RUNNER_TEMP/hook/port")/hook/200" >> "$GITHUB_ENV"
       - uses: ./
         with:
-          status: cancelled 
-          slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
-        if: always()
-        
-      - uses: ./
-        with:
-          status: failure
-          slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
-        if: always()
-      
+          slack_webhook_url: ${{ env.HOOK }}
+          environment: stg
+      - id: capture
+        run: echo "payload=$(base64 -w0 "$RUNNER_TEMP/hook/payload.json")" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: Check payloads
+    needs: [failing, passing]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check
+        env:
+          FAILING: ${{ needs.failing.outputs.payload }}
+          PASSING: ${{ needs.passing.outputs.payload }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          echo "$FAILING" | base64 -d > failing.json
+          echo "$PASSING" | base64 -d > passing.json
+          jq . failing.json passing.json
+          section() { jq -r '.attachments[0].blocks[0].text.text' "$1"; }
+          details() { jq -r '.attachments[0].blocks[] | select(.type == "context") | .elements[0].text' "$1"; }
+          [ "$(jq -r '.attachments[0].color' failing.json)" = "#E24B4A" ] || fail "default status should be failure"
+          section failing.json | grep -qx 'Failed at Fail on purpose' || fail "failed step from the API"
+          [ "$(jq -r '.attachments[0].color' passing.json)" = "#1D9E75" ] || fail "default status should be success"
+          jq -e '.text == null' passing.json > /dev/null || fail "no top-level text (and no @here) on success"
+          section passing.json | grep -q 'on \*stg\*' || fail "environment input"
+          details passing.json | grep -qE '([0-9]+m )?[0-9]+s$' || fail "duration from the API"
+          echo "OK"
