@@ -1,9 +1,8 @@
 name: Slack Webhook for GitHub Actions
 description: Send notification to a slack channel about the status of the workflows
-author: Blanca Ayala
 inputs:
   status:
-    description: 'The result of GitHub Actions job'
+    description: 'The result of the job: success, failure, cancelled or started. Defaults to the job status.'
     default: ${{ job.status }}
   slack_webhook_url:
     description: 'The Slack Webhook URL'
@@ -14,9 +13,22 @@ inputs:
   slack_username:
     description: 'The name that send the message, example: Github. Override the default incoming Webhook Slack settings '
     required: false
+  environment:
+    description: 'prd, stg or preprod. Defaults to the prefix of the workflow file name. Failures mention @here unless it is stg or preprod.'
+    required: false
 runs:
-  using: node24
-  main: dist/index.js
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        INPUT_STATUS: ${{ inputs.status }}
+        JOB_STATUS: ${{ job.status }}
+        INPUT_SLACK_WEBHOOK_URL: ${{ inputs.slack_webhook_url }}
+        INPUT_SLACK_CHANNEL: ${{ inputs.slack_channel }}
+        INPUT_SLACK_USERNAME: ${{ inputs.slack_username }}
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/notify.sh"
 branding:
   color: green
   icon: message-square
