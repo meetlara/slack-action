@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # ...
-      - uses: meetlara/slack-action@v1
+      - uses: meetlara/slack-action@<commit-sha> # main YYYY-MM-DD
         if: always()
         with:
           slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
